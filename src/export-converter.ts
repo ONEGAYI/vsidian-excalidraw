@@ -152,9 +152,20 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
             async function render() {
               const source = Uri.file(fsPath)
               const vaultRoot = exportVaultRoot(source, relPath)
-              const { files, missing, references: { images, pdfs } } = await readAssets(source, drawing.scene, drawing.attachments, report, vaultRoot)
-              if (!pending.has(id)) return
-              if (missing.length) return finish(failure(copy.exportMissingAssets + missing.sort().join(', ')))
+              const assets = await readAssets(source, drawing.scene, drawing.attachments, report, vaultRoot).catch(error => {
+                if (!pending.has(id)) return
+                report(error)
+                const detail = error instanceof Error ? error.message : String(error)
+                finish(failure(copy.exportReadAssetsFailed + detail))
+              })
+              if (!assets || !pending.has(id)) return
+              const { files, missing, ambiguous, references: { images, pdfs } } = assets
+              if (missing.length || ambiguous.length) {
+                const reasons = []
+                if (missing.length) reasons.push(copy.exportMissingAssets + missing.sort().join(', '))
+                if (ambiguous.length) reasons.push(copy.exportAmbiguousAssets + ambiguous.sort().join(', '))
+                return finish(failure(reasons.join('; ')))
+              }
               if (!await startPanel() || !pending.has(id) || !panel) return
               sent = true
               try {

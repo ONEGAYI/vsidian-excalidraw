@@ -7,17 +7,17 @@ const zh = strings('zh-cn')
 import { setImmediate as turn } from 'node:timers/promises'
 
 const vscode = 'data:text/javascript,' + encodeURIComponent(`
-  import { posix } from 'node:path'
+  import { posix, sep } from 'node:path'
   export const mock = {}
   const subscription = { dispose() {} }
   export class FileSystemError extends Error { code = 'FileNotFound' }
-  export class RelativePattern {}
+  export class RelativePattern { constructor(folder, pattern) { Object.assign(this, { folder, pattern }) } }
   export class Position {}
   export class Range {}
   export class TabInputCustom {}
   export class TabInputText {}
   export class WorkspaceEdit {}
-  const uri = path => ({ path, fsPath: path })
+  const uri = fsPath => { const path = fsPath.split(sep).join('/'); return { path, fsPath: path } }
   export const Uri = { file: uri, joinPath: (base, ...parts) => uri(posix.join(base.path, ...parts)) }
   export const ViewColumn = { Beside: -2 }
   export const commands = { executeCommand() {}, registerCommand: () => subscription }
@@ -33,8 +33,15 @@ const vscode = 'data:text/javascript,' + encodeURIComponent(`
   }
   export const workspace = {
     onDidOpenTextDocument: () => subscription, onDidChangeTextDocument: () => subscription,
+    openTextDocument: async file => {
+      mock.reads.push(file.path)
+      return { getText: () => new TextDecoder().decode(mock.files.get(file.path)) }
+    },
     getWorkspaceFolder: () => ({ uri: { path: mock.workspaceRoot } }),
-    findFiles: async () => [],
+    findFiles: async ({ folder, pattern }, exclude, limit) => {
+      mock.finds.push([folder.uri.path, pattern, exclude, limit])
+      return mock.findMatches.map(uri)
+    },
     fs: {
       stat: async file => {
         if (!mock.files.has(file.path)) throw new FileSystemError(file.path)
@@ -49,17 +56,43 @@ const vscode = 'data:text/javascript,' + encodeURIComponent(`
 `)
 
 const localFs = 'data:text/javascript,' + encodeURIComponent(`
+  import { posix, sep } from 'node:path'
   import { mock } from ${JSON.stringify(vscode)}
+  const portable = path => path.split(sep).join('/')
+  const paths = () => [...mock.files.keys(), ...mock.realPaths.keys()]
+  const directoryPrefix = path => path.endsWith('/') ? path : path + '/'
+  const isDirectory = path => paths().some(file => file.startsWith(directoryPrefix(path)))
   export async function realpath(path) {
+    path = portable(path)
     mock.resolved.push(path)
-    return mock.realPaths.get(path) ?? path
+    const resolved = mock.realPaths.get(path) ?? path
+    if (resolved instanceof Error) throw resolved
+    return resolved.split('/').join(sep)
   }
   export async function stat(path) {
-    return { isFile: () => mock.files.has(path) }
+    path = portable(path)
+    return { isFile: () => mock.files.has(path), isDirectory: () => isDirectory(path) }
+  }
+  export async function readdir(path) {
+    path = portable(path)
+    mock.scanned.push(path)
+    const error = mock.fsErrors.get(path)
+    if (error) throw error
+    const prefix = directoryPrefix(path)
+    const names = new Set(paths().filter(file => file.startsWith(prefix))
+      .map(file => file.slice(prefix.length).split('/')[0]))
+    return [...names].map(name => {
+      const entry = posix.join(path, name)
+      const link = mock.realPaths.has(entry)
+      return {
+        name, isSymbolicLink: () => link,
+        isDirectory: () => !link && isDirectory(entry), isFile: () => !link && mock.files.has(entry),
+      }
+    })
   }
 `)
 
-let activate, mock
+let activate, env, mock
 before(async () => {
   const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -72,7 +105,7 @@ before(async () => {
   })
   try {
     ;({ activate } = await import('../src/extension.ts'))
-    ;({ mock } = await import('vscode'))
+    ;({ env, mock } = await import('vscode'))
   } finally {
     hooks.deregister()
   }
@@ -111,7 +144,8 @@ async function setup(t, supported = true) {
   const panels = [], pages = [], topics = new Map(), disabled = []
   let converter
   Object.assign(mock, {
-    files: new Map(), realPaths: new Map(), reads: [], resolved: [], editors: [], logs: [], workspaceRoot: '/vault',
+    files: new Map(), realPaths: new Map(), reads: [], resolved: [], scanned: [], editors: [], logs: [], workspaceRoot: '/vault',
+    fsErrors: new Map(), finds: [], findMatches: [],
     openPanel: (...args) => {
       const panel = fakePanel(args)
       panels.push(panel)
@@ -151,8 +185,25 @@ const nestedDrawing = {
   ...attachmentDrawing, fsPath: '/W/Vault/diagrams/Figure.excalidraw.md', relPath: 'DIAGRAMS\\figure.EXCALIDRAW.md',
   text: attachmentDrawing.text.replace('[[photo.png]]', '[[assets/photo.png]]'),
 }
+const shortDrawing = {
+  ...nestedDrawing, text: attachmentDrawing.text.replace('[[assets/pages.pdf#page=2]]', '[[pages.pdf#page=2]]'),
+}
 const signal = () => new AbortController().signal
 const fail = reason => ({ ok: false, reason })
+
+async function renderSvg(session, drawing, panels) {
+  const exported = session.convert(request(drawing), signal())
+  await turn()
+  const [panel] = panels
+  if (!panel) assert.fail((await exported).reason)
+  panel.receive({ kind: 'ready' })
+  await turn()
+  const [render] = panel.posted
+  assert.equal(render?.kind, 'render')
+  panel.receive({ kind: 'result', id: render.id, ok: true, format: 'svg', data: '<svg/>' })
+  assert.equal((await exported).ok, true)
+  return render
+}
 
 test('新宿主只注册一个导出转换器，旧宿主仍注册画板和阅读预览', async t => {
   const { converter, stop } = await setup(t)
@@ -170,14 +221,23 @@ test('新宿主只注册一个导出转换器，旧宿主仍注册画板和阅�
   assert.equal(legacy.converter, undefined)
   assert.deepEqual(mock.editors, ['onegayi.vsidian-excalidraw.board'])
   assert.deepEqual(legacy.pages, [{ entry: 'dist/preview.js', resources: ['dist/board'] }])
+  const photo = '/vault/media/nested/photo.png'
+  mock.files.set(photo, new Uint8Array([1, 2, 3]))
+  mock.findMatches.push(photo)
   const drawing = await legacy.topics.get('drawing.preview')({ fsPath: attachmentDrawing.fsPath, text: attachmentDrawing.text })
   assert.equal(drawing.scene.elements.length, 2)
+  assert.equal(drawing.scene.files.bitmap.dataURL, 'data:image/png;base64,AQID')
+  assert.deepEqual(mock.finds, [['/vault', '**/photo.png', undefined, 2]])
+  assert.deepEqual(mock.reads, [photo])
+  assert.deepEqual(mock.scanned, [])
   assert.equal(legacy.panels.length, 0)
 })
 
 test('单个 worker 等待就绪并复用，按请求关联主题、同目录图片和库内 PDF、SVG 和 PNG 字节', { timeout: 2000 }, async t => {
   const { converter, panels } = await setup(t)
   mock.files.set('/vault/diagrams/photo.png', new Uint8Array([1, 2, 3]))
+  mock.files.set('/vault/photo.png', new Uint8Array([7, 8, 9]))
+  mock.files.set('/vault/media/photo.png', new Uint8Array([9, 8, 7]))
   mock.files.set('/vault/assets/pages.pdf', new Uint8Array([4, 5, 6]))
   const session = await converter.createSession(signal())
   const first = session.convert(request(attachmentDrawing), signal())
@@ -202,6 +262,7 @@ test('单个 worker 等待就绪并复用，按请求关联主题、同目录图
   assert.equal(svg.scene.files.bitmap.dataURL, 'data:image/png;base64,AQID')
   assert.equal(svg.references.images.page.page, 2)
   assert.equal(svg.references.pdfs['/vault/assets/pages.pdf'], 'BAUG')
+  assert.deepEqual(mock.scanned, [])
   const svgText = '<svg xmlns="http://www.w3.org/2000/svg"><text>图</text></svg>'
   const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
   panel.receive({ kind: 'result', id: png.id, ok: true, format: 'png', data: 'iVBORw0KGgo=' })
@@ -235,6 +296,115 @@ test('以导出库为根解析图片和 PDF，不串用外层工作区的同名�
   panel.receive({ kind: 'result', id: render.id, ok: true, format: 'svg', data: '<svg/>' })
   assert.equal((await exported).ok, true)
   assert.deepEqual(mock.reads.sort(), ['/W/Vault/assets/pages.pdf', '/W/Vault/assets/photo.png'])
+})
+
+test('唯一嵌套短名 PNG 和 PDF 页送入 worker，并共享一次导出库扫描', { timeout: 2000 }, async t => {
+  const { converter, panels } = await setup(t)
+  mock.workspaceRoot = '/W'
+  mock.files.set('/W/photo.png', new Uint8Array([7, 8, 9]))
+  mock.files.set('/W/pages.pdf', new Uint8Array([9, 8, 7]))
+  mock.files.set('/W/Vault/media/photo.png', new Uint8Array([1, 2, 3]))
+  mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([4, 5, 6]))
+  mock.realPaths.set('/W/Vault/aliases/photo.png', '/W/Vault/media/photo.png')
+  const session = converter.createSession(signal())
+  const render = await renderSvg(session, shortDrawing, panels)
+  assert.equal(render.scene.files.bitmap.dataURL, 'data:image/png;base64,AQID')
+  assert.deepEqual(render.references.images.page, { kind: 'pdf', file: '/W/Vault/assets/pages.pdf', page: 2, rect: undefined })
+  assert.deepEqual({ ...render.references.pdfs }, { '/W/Vault/assets/pages.pdf': 'BAUG' })
+  assert.deepEqual(mock.reads.sort(), ['/W/Vault/assets/pages.pdf', '/W/Vault/media/photo.png'])
+  assert.deepEqual(mock.scanned.sort(), ['/W/Vault', '/W/Vault/aliases', '/W/Vault/assets', '/W/Vault/media'])
+})
+
+test('同名短名有歧义时不启动 worker，显式相对路径仍可转换', { timeout: 2000 }, async t => {
+  const { converter, panels } = await setup(t)
+  mock.files.set('/W/Vault/media/photo.png', new Uint8Array([1, 2, 3]))
+  mock.files.set('/W/Vault/other/photo.png', new Uint8Array([7, 8, 9]))
+  mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([4, 5, 6]))
+  const session = converter.createSession(signal())
+  assert.deepEqual(await session.convert(request(shortDrawing), signal()), fail(zh.exportAmbiguousAssets + 'photo.png'))
+  assert.deepEqual(panels, [])
+  assert.deepEqual(mock.reads, ['/W/Vault/assets/pages.pdf'])
+
+  const scans = mock.scanned.length
+  const explicit = { ...nestedDrawing, text: nestedDrawing.text.replace('[[assets/photo.png]]', '[[media/photo.png]]') }
+  const render = await renderSvg(session, explicit, panels)
+  assert.equal(render.scene.files.bitmap.dataURL, 'data:image/png;base64,AQID')
+  assert.equal(mock.scanned.length, scans)
+})
+
+test('Markdown 卡片存在多个同名候选时返回英文提示，不读取文件或启动 worker', { timeout: 2000 }, async t => {
+  const language = env.language
+  env.language = 'en'
+  t.after(() => { env.language = language })
+  const { converter, panels } = await setup(t)
+  mock.files.set('/vault/first/Notes.md', new TextEncoder().encode('# First note'))
+  mock.files.set('/vault/second/Notes.md', new TextEncoder().encode('# Second note'))
+  const drawing = target('Card.excalidraw.md', [
+    '---', 'excalidraw-plugin: parsed', '---', '## Drawing', '```json',
+    JSON.stringify({ type: 'excalidraw', version: 2, elements: [
+      { id: 'card0001', type: 'embeddable', link: '[[Notes.md]]' },
+    ] }), '```',
+  ].join('\n'))
+  const session = converter.createSession(signal())
+  assert.deepEqual(await session.convert(request(drawing), signal()),
+    fail(strings('en').exportAmbiguousAssets + 'Notes.md'))
+  assert.deepEqual(mock.reads, [])
+  assert.deepEqual(panels, [])
+})
+
+test('缺失图片与同名 PDF 同时存在时分别提示，不启动 worker', { timeout: 2000 }, async t => {
+  const { converter, panels } = await setup(t)
+  mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([1, 2, 3]))
+  mock.files.set('/W/Vault/other/pages.pdf', new Uint8Array([4, 5, 6]))
+  const session = converter.createSession(signal())
+  assert.deepEqual(await session.convert(request(shortDrawing), signal()),
+    fail(zh.exportMissingAssets + 'photo.png; ' + zh.exportAmbiguousAssets + 'pages.pdf'))
+  assert.deepEqual(panels, [])
+  assert.deepEqual(mock.reads, [])
+})
+
+test('短名扫描遇到 ELOOP 时展示读取原因，不以残缺扫描结果启动 worker', { timeout: 2000 }, async t => {
+  const { converter, panels } = await setup(t)
+  mock.files.set('/W/Vault/media/photo.png', new Uint8Array([1, 2, 3]))
+  mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([4, 5, 6]))
+  const loop = '/W/Vault/loop'
+  const error = Object.assign(new Error('ELOOP: too many symbolic links, realpath ' + loop), { code: 'ELOOP' })
+  mock.realPaths.set(loop, error)
+  const session = converter.createSession(signal())
+  const exported = session.convert(request(shortDrawing), signal())
+  await turn()
+  assert.equal(panels.length, 0)
+  assert.deepEqual(await exported, fail(zh.exportReadAssetsFailed + error.message))
+  assert.ok(mock.logs.some(line => line.includes(error.message)))
+})
+
+test('短名扫描遇到 readdir EACCES 时报告读取失败，不报缺件或启动 worker', { timeout: 2000 }, async t => {
+  const { converter, panels } = await setup(t)
+  const directory = '/W/Vault/private'
+  mock.files.set(directory + '/photo.png', new Uint8Array([1, 2, 3]))
+  mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([4, 5, 6]))
+  const error = Object.assign(new Error('EACCES: permission denied, scandir ' + directory), { code: 'EACCES' })
+  mock.fsErrors.set(directory, error)
+  t.after(() => { mock.fsErrors.delete(directory) })
+  const session = converter.createSession(signal())
+  assert.deepEqual(await session.convert(request(shortDrawing), signal()), fail(zh.exportReadAssetsFailed + error.message))
+  assert.ok(mock.scanned.includes(directory))
+  assert.deepEqual(panels, [])
+})
+
+test('短名扫描不读取库外文件，也不遍历指向库外的目录链接', { timeout: 2000 }, async t => {
+  const { converter, panels } = await setup(t)
+  mock.workspaceRoot = '/W'
+  mock.files.set('/W/outside/photo.png', new Uint8Array([7, 8, 9]))
+  mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([4, 5, 6]))
+  mock.realPaths.set('/W/Vault/media/photo.png', '/W/outside/photo.png')
+  mock.realPaths.set('/W/Vault/linked', '/W/outside')
+  const session = converter.createSession(signal())
+  assert.deepEqual(await session.convert(request(shortDrawing), signal()), fail(zh.exportMissingAssets + 'photo.png'))
+  assert.deepEqual(panels, [])
+  assert.deepEqual(mock.reads, ['/W/Vault/assets/pages.pdf'])
+  assert(!mock.scanned.includes('/W/outside'))
+  assert(!mock.scanned.includes('/W/Vault/linked'))
 })
 
 test('导出库内图片缺失、指向库外的链接及越界相对路径均降级，不读取库外附件', { timeout: 2000 }, async t => {
