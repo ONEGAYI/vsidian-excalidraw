@@ -1,4 +1,5 @@
-import { basename, extname, posix } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
+import { basename, extname, isAbsolute, posix, relative, sep } from 'node:path'
 import { FileSystemError, RelativePattern, Uri, workspace } from 'vscode'
 import type { DrawingPatch, Scene } from './format.ts'
 import { imageImportLimit, importedImageTypes, type ImportedImage, type LocalReferences } from './protocol.ts'
@@ -32,8 +33,12 @@ export function stageImportedImages(source: Uri, images: ImportedImage[], patch:
   })
 }
 
+function isLocalAssetPath(target: string) {
+  return !!target && !target.startsWith('/') && !/[:\\\0*?[\]{}]/.test(target)
+}
+
 export async function localResource(source: Uri, target: string): Promise<Uri | undefined> {
-  if (!target || target.startsWith('/') || /[:\\\0*?[\]{}]/.test(target)) return
+  if (!isLocalAssetPath(target)) return
   const folder = workspace.getWorkspaceFolder(source)
   const parent = Uri.joinPath(source, '..')
   const candidates = [Uri.joinPath(parent, target)]
@@ -54,7 +59,35 @@ export async function localResource(source: Uri, target: string): Promise<Uri | 
   }
 }
 
-export async function readAssets(uri: Uri, scene: Scene, attachments: Map<string, string>, report: (error: unknown) => void) {
+function withinDirectory(root: string, file: string) {
+  const suffix = relative(root, file)
+  return suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix)
+}
+
+function exportResourceResolver(source: Uri, vaultRoot: Uri) {
+  const parent = Uri.joinPath(source, '..')
+  const directories = parent.fsPath === vaultRoot.fsPath ? [vaultRoot] : [parent, vaultRoot]
+  let realRoot: Promise<string> | undefined
+  return async (target: string): Promise<Uri | undefined> => {
+    if (!isLocalAssetPath(target)) return
+    for (const directory of directories) {
+      const candidate = Uri.joinPath(directory, target)
+      if (!withinDirectory(vaultRoot.fsPath, candidate.fsPath)) continue
+      try {
+        const file = await realpath(candidate.fsPath)
+        // Do not read through a symbolic link or junction leading out of the vault.
+        if (!withinDirectory(await (realRoot ??= realpath(vaultRoot.fsPath)), file)) continue
+        if ((await stat(file)).isFile()) return Uri.file(file)
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+      }
+    }
+  }
+}
+
+export async function readAssets(uri: Uri, scene: Scene, attachments: Map<string, string>, report: (error: unknown) => void, vaultRoot?: Uri) {
+  const resolve = vaultRoot ? exportResourceResolver(uri, vaultRoot) : (target: string) => localResource(uri, target)
   const files = { ...scene.files }
   const missing: string[] = []
   const references: LocalReferences = {
@@ -69,7 +102,7 @@ export async function readAssets(uri: Uri, scene: Scene, attachments: Map<string
     if (existing) return existing
     const result = (async () => {
       try {
-        const file = await localResource(uri, target.path)
+        const file = await resolve(target.path)
         if (!file) return null
         if (target.kind === 'pdf') {
           let pending = pdfLoads.get(file.path)
@@ -134,7 +167,7 @@ export async function readAssets(uri: Uri, scene: Scene, attachments: Map<string
       const mimeType = mimeTypes[extname(target).toLowerCase() as keyof typeof mimeTypes]
       if (mimeType) {
         try {
-          const file = await localResource(uri, target)
+          const file = await resolve(target)
           if (file) {
             const bytes = await workspace.fs.readFile(file)
             files[id] = { id, mimeType, created: 0, dataURL: 'data:' + mimeType + ';base64,' + Buffer.from(bytes).toString('base64') }

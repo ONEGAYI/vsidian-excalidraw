@@ -1,25 +1,48 @@
-import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { getDocument, GlobalWorkerOptions, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { LocalContent } from './references.ts'
 
 let worker: Promise<string> | undefined
 
-export async function renderPdfPage(content: Extract<LocalContent, { kind: 'pdf' }>, bytes: string) {
-  GlobalWorkerOptions.workerSrc = await (worker ??= (async () => {
-    const response = await fetch(new URL('./pdf-worker.js', import.meta.url))
-    if (!response.ok) throw new Error('Could not load the local PDF renderer')
-    return URL.createObjectURL(new Blob([await response.text()], { type: 'text/javascript' }))
-  })())
-  const data = Uint8Array.from(atob(bytes), c => c.charCodeAt(0))
-  const task = getDocument({
-    data, stopAtErrors: true,
-    cMapUrl: new URL('./pdf-assets/cmaps/', import.meta.url).href,
-    standardFontDataUrl: new URL('./pdf-assets/standard_fonts/', import.meta.url).href,
-    wasmUrl: new URL('./pdf-assets/wasm/', import.meta.url).href,
-    iccUrl: new URL('./pdf-assets/iccs/', import.meta.url).href,
-  })
+export async function renderPdfPage(content: Extract<LocalContent, { kind: 'pdf' }>, bytes: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  let loadingTask: ReturnType<typeof getDocument> | undefined
+  let renderTask: RenderTask | undefined
+  let cleanup: Promise<void> | undefined
+  const destroy = () => cleanup ??= loadingTask?.destroy()
+  let rejectAbort!: (reason: unknown) => void
+  const aborted = new Promise<never>((_, reject) => { rejectAbort = reject })
+  const cancel = () => {
+    rejectAbort(signal.reason)
+    renderTask?.cancel()
+    void destroy()?.catch(() => {})
+  }
+  signal.addEventListener('abort', cancel, { once: true })
   try {
-    const pdf = await task.promise
+    // PDF.js teardown may still be waiting on the worker. It must not hold the next job.
+    return await Promise.race([render().finally(destroy), aborted])
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+
+  async function render() {
+    GlobalWorkerOptions.workerSrc = await (worker ??= (async () => {
+      const response = await fetch(new URL('./pdf-worker.js', import.meta.url))
+      if (!response.ok) throw new Error('Could not load the local PDF renderer')
+      return URL.createObjectURL(new Blob([await response.text()], { type: 'text/javascript' }))
+    })())
+    signal.throwIfAborted()
+    const data = Uint8Array.from(atob(bytes), c => c.charCodeAt(0))
+    loadingTask = getDocument({
+      data, stopAtErrors: true,
+      cMapUrl: new URL('./pdf-assets/cmaps/', import.meta.url).href,
+      standardFontDataUrl: new URL('./pdf-assets/standard_fonts/', import.meta.url).href,
+      wasmUrl: new URL('./pdf-assets/wasm/', import.meta.url).href,
+      iccUrl: new URL('./pdf-assets/iccs/', import.meta.url).href,
+    })
+    const pdf = await loadingTask.promise
+    signal.throwIfAborted()
     const page = await pdf.getPage(content.page)
+    signal.throwIfAborted()
     const atSize = page.getViewport({ scale: 1 })
     const viewport = page.getViewport({ scale: Math.min(3, 1050 / Math.max(atSize.width, atSize.height)) })
     const canvas = document.createElement('canvas')
@@ -35,9 +58,13 @@ export async function renderPdfPage(content: Extract<LocalContent, { kind: 'pdf'
     }
     canvas.width = Math.ceil(right - left)
     canvas.height = Math.ceil(bottom - top)
-    await page.render({ canvas, viewport, transform: [1, 0, 0, 1, -left, -top] }).promise
+    renderTask = page.render({ canvas, viewport, transform: [1, 0, 0, 1, -left, -top] })
+    try {
+      await renderTask.promise
+    } finally {
+      renderTask = undefined
+    }
+    signal.throwIfAborted()
     return canvas.toDataURL('image/png')
-  } finally {
-    await task.destroy()
   }
 }

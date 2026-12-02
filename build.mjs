@@ -10,7 +10,7 @@ await build({
 })
 let fontFallbackRemoved = false
 await build({
-  entryPoints: ['src/board.tsx', 'src/preview-art.ts'], outdir: 'dist/board', entryNames: '[name]',
+  entryPoints: ['src/board.tsx', 'src/preview-art.ts', 'src/export-worker.ts'], outdir: 'dist/board', entryNames: '[name]',
   bundle: true, splitting: true, platform: 'browser', format: 'esm', target: 'chrome114', minify: true,
   conditions: ['production'], define: { 'process.env.NODE_ENV': '"production"' },
   loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file' }, legalComments: 'linked',

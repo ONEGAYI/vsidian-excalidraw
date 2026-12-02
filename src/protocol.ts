@@ -35,3 +35,64 @@ export type Message = State
   | { kind: 'status'; dirty: boolean }
   | { kind: 'web-policy'; origins: string[] }
   | { kind: 'result'; id: number; version: number; reason?: 'conflict' | 'deleted' | 'disabled' | 'reservedText' | 'inactive' | 'imageRejected' }
+
+export type AddonExportFormat = 'svg' | 'png'
+export type AddonExportTheme = 'light' | 'dark'
+
+export interface AddonExportEmbedTarget {
+  readonly kind: 'embed-file'
+  readonly fsPath: string
+  readonly relPath: string
+  readonly ext: string
+  readonly text: string
+  readonly detectedKind?: string
+}
+
+export interface AddonExportCodeFenceTarget {
+  readonly kind: 'code-fence'
+  readonly language: string
+  readonly info: string
+  readonly source: string
+  readonly notePath: string
+}
+
+export type AddonExportTarget = AddonExportEmbedTarget | AddonExportCodeFenceTarget
+
+export interface AddonExportConvertRequest {
+  readonly target: AddonExportTarget
+  readonly format: AddonExportFormat
+  readonly theme: AddonExportTheme
+}
+
+type ExportFailure = { readonly ok: false; readonly reason: string }
+export type AddonExportConvertResult =
+  | { readonly ok: true; readonly format: AddonExportFormat; readonly bytes: Uint8Array; readonly alt?: string }
+  | ExportFailure
+
+export interface AddonExportConverterSession {
+  convert(request: AddonExportConvertRequest, signal: AbortSignal): Promise<AddonExportConvertResult>
+  dispose(): void | Promise<void>
+}
+
+export interface AddonExportConverterDeclaration {
+  readonly id: string
+  readonly title: string
+  readonly kind: 'embed-file' | 'code-fence'
+  readonly languages?: readonly string[]
+  matches?(target: AddonExportEmbedTarget): boolean
+  readonly formats: readonly AddonExportFormat[]
+  createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession
+}
+
+export interface AddonExportConvertersContextApi {
+  register(declaration: AddonExportConverterDeclaration): { dispose(): void }
+}
+
+export type ExportImageOptions = Pick<AddonExportConvertRequest, 'format' | 'theme'>
+export type ExportReferences = Pick<LocalReferences, 'images' | 'pdfs'>
+export type ExportWorkerRequest =
+  | ({ kind: 'render'; id: number; scene: Scene; references: ExportReferences } & ExportImageOptions)
+  | { kind: 'cancel'; id: number }
+// SVG is XML text; PNG is base64. The extension host decodes both to bytes.
+export type ExportArtwork = { ok: true; format: AddonExportFormat; data: string } | ExportFailure
+export type ExportWorkerResponse = { kind: 'ready' } | ({ kind: 'result'; id: number } & ExportArtwork)

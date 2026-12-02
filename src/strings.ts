@@ -21,6 +21,7 @@ const en = {
   webOriginsTitle: 'Allowed web preview origins',
   webOriginsDescription: 'Enter exact HTTPS origins, for example https://example.org. Reopen the board after adding an origin. Removing an origin closes its previews immediately.',
   emptyPreview: 'Empty drawing.',
+  exportRendering: 'Rendering Excalidraw export…',
 }
 export function strings(locale: string): typeof en {
   return locale.toLowerCase().startsWith('zh') ? {
@@ -46,5 +47,6 @@ export function strings(locale: string): typeof en {
     webOriginsTitle: '允许预览的网页来源',
     webOriginsDescription: '填写完整的 HTTPS 来源，例如 https://example.org。添加后请重开画板；移除后会立即关闭对应的预览。',
     emptyPreview: '画板为空。',
+    exportRendering: '正在渲染 Excalidraw 导出图片…',
   } : en
 }

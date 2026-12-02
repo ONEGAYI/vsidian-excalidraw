@@ -5,9 +5,10 @@ import {
   type Disposable, type ExtensionContext, type Tab, type TextDocument, type ViewColumn, type WebviewPanel,
 } from 'vscode'
 import { localResource, readAssets, stageImportedImages } from './assets.ts'
+import { createDrawingExportConverter } from './export-converter.ts'
 import { isDrawing, isReadableDrawing, newDrawing, readDrawing, writeDrawing } from './format.ts'
 import { localReference } from './references.ts'
-import type { Message, Request } from './protocol.ts'
+import type { AddonExportConvertersContextApi, Message, Request } from './protocol.ts'
 import { strings } from './strings.ts'
 import { allowedWebOrigins, webLink } from './web.ts'
 
@@ -25,6 +26,7 @@ type Vsidian = {
     enable(ctx: {
       pages: { registerEditor(entry: { entry: string; resources: string[] }): Disposable }
       channel: { handle(topic: string, handler: (payload: unknown) => unknown): Disposable }
+      exportConverters?: AddonExportConvertersContextApi
       onDispose(callback: () => void): void
     }): void
   }): { ok: true; dispose(): void } | { ok: false; reason: string }
@@ -305,7 +307,7 @@ export async function activate(context: ExtensionContext) {
       refresh()
       settings.onChanged(refresh)
     },
-    enable({ pages, channel, onDispose }) {
+    enable({ pages, channel, exportConverters, onDispose }) {
       pages.registerEditor({ entry: 'dist/preview.js', resources: ['dist/board'] })
       for (const topic of ['drawing.preview', 'drawing.open']) {
         channel.handle(topic, async payload => {
@@ -327,6 +329,11 @@ export async function activate(context: ExtensionContext) {
             return null
           }
         })
+      }
+      if (exportConverters) {
+        const lifetime = new AbortController()
+        exportConverters.register(createDrawingExportConverter(context.extensionUri, env.language, lifetime.signal, report))
+        onDispose(() => lifetime.abort())
       }
       enabled = true
       void commands.executeCommand('setContext', 'vsidianExcalidraw.enabled', true)
