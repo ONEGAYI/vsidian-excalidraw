@@ -39,6 +39,7 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
   const root = Uri.joinPath(extensionUri, 'dist', 'board')
   return {
     id: 'excalidraw', title: 'Excalidraw', kind: 'embed-file', formats: ['svg', 'png'],
+    extensions: ['.excalidraw', '.excalidraw.md', '.md'],
     matches: target => isExportableDrawing(target.text, target.fsPath, target.detectedKind),
     createSession(sessionSignal): AddonExportConverterSession {
       let panel: WebviewPanel | undefined

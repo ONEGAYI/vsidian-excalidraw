@@ -155,6 +155,7 @@ test('新宿主只注册一个导出转换器，旧宿主仍注册画板和阅�
   const { converter, stop } = await setup(t)
   assert.deepEqual([converter?.id, converter?.title, converter?.kind, converter?.formats],
     ['excalidraw', 'Excalidraw', 'embed-file', ['svg', 'png']])
+  assert.deepEqual(converter.extensions, ['.excalidraw', '.excalidraw.md', '.md'])
   assert.equal(converter.matches(attachmentDrawing), true)
   assert.equal(converter.matches(bare), true)
   assert.equal(converter.matches(target('Detected.json', bare.text, 'excalidraw')), true)

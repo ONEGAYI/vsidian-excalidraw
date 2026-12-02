@@ -79,6 +79,8 @@ export interface AddonExportConverterDeclaration {
   readonly title: string
   readonly kind: 'embed-file' | 'code-fence'
   readonly languages?: readonly string[]
+  /** For embed-file only: lowercase, dot-prefixed suffixes (e.g. '.excalidraw.md'). */
+  readonly extensions?: readonly string[]
   matches?(target: AddonExportEmbedTarget): boolean
   readonly formats: readonly AddonExportFormat[]
   createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession
