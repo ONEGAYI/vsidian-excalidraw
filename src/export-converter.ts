@@ -37,6 +37,13 @@ type Pending = { format: AddonExportFormat; finish(result: AddonExportConvertRes
 export function createDrawingExportConverter(extensionUri: Uri, locale: string, addonSignal: AbortSignal,
   report: (error: unknown) => void): AddonExportConverterDeclaration {
   const root = Uri.joinPath(extensionUri, 'dist', 'board')
+  const copy = strings(locale)
+  const workerReason = (code: string) => ({
+    'empty-drawing': copy.exportEmptyDrawing,
+    'pdf-render-failed': copy.exportPdfRenderFailed,
+    'reference-render-failed': copy.exportReferenceRenderFailed,
+    'render-failed': copy.exportRenderFailed,
+  }[code] ?? code)
   return {
     id: 'excalidraw', title: 'Excalidraw', kind: 'embed-file', formats: ['svg', 'png'],
     extensions: ['.excalidraw', '.excalidraw.md', '.md'],
@@ -70,8 +77,8 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
         panel = undefined
       }
 
-      const cancelSession = () => close('cancelled')
-      const dispose = () => close('disposed')
+      const cancelSession = () => close(copy.exportCancelled)
+      const dispose = () => close(copy.exportCancelled)
       if (sessionSignal.aborted) cancelSession()
       else if (addonSignal.aborted) dispose()
       else {
@@ -85,27 +92,27 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
         const request = pending.get(message.id)
         if (!request) return
         if (message.ok === false && typeof message.reason === 'string') {
-          request.finish(failure(message.reason))
+          request.finish(failure(workerReason(message.reason)))
         } else if (message.ok === true && message.format === request.format && typeof message.data === 'string') {
           const data = Buffer.from(message.data, message.format === 'svg' ? 'utf8' : 'base64')
           const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-          request.finish(bytes.length ? { ok: true, format: request.format, bytes } : failure('invalid-result'))
-        } else request.finish(failure('invalid-result'))
+          request.finish(bytes.length ? { ok: true, format: request.format, bytes } : failure(copy.exportInvalidResult))
+        } else request.finish(failure(copy.exportInvalidResult))
       }
 
       function startPanel() {
         if (startup) return startup
         const starting = startup = new Promise<boolean>(resolve => { settleStartup = resolve })
         try {
-          panel = window.createWebviewPanel(workerViewType, 'Excalidraw', { viewColumn: ViewColumn.Beside, preserveFocus: true }, {
+          panel = window.createWebviewPanel(workerViewType, copy.exportTitle, { viewColumn: ViewColumn.Beside, preserveFocus: true }, {
             enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [root],
           })
-          subscriptions.push(panel.onDidDispose(() => close('worker-closed', true)), panel.webview.onDidReceiveMessage(receive))
-          startupTimer = setTimeout(() => close('worker-unavailable'), workerStartupTimeout)
+          subscriptions.push(panel.onDidDispose(() => close(copy.exportWorkerClosed, true)), panel.webview.onDidReceiveMessage(receive))
+          startupTimer = setTimeout(() => close(copy.exportWorkerUnavailable), workerStartupTimeout)
           panel.webview.html = workerHtml(panel, root, locale)
         } catch (error) {
           report(error)
-          close('worker-unavailable')
+          close(copy.exportWorkerUnavailable)
         }
         return starting
       }
@@ -117,15 +124,15 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
       return {
         dispose,
         async convert({ target, format, theme }, signal) {
-          if (signal.aborted || sessionSignal.aborted) return failure('cancelled')
+          if (signal.aborted || sessionSignal.aborted) return failure(copy.exportCancelled)
           if (closed) return failure(closed)
-          if (target.kind !== 'embed-file') return failure('unsupported-target')
+          if (target.kind !== 'embed-file') return failure(copy.exportUnsupportedTarget)
           const { fsPath, relPath, text, detectedKind } = target
           let drawing: ReturnType<typeof readExportDrawing>
           try {
             drawing = readExportDrawing(text, fsPath, detectedKind)
           } catch {
-            return failure('invalid-drawing')
+            return failure(copy.exportInvalidDrawing)
           }
           const id = ++nextId
           let sent = false
@@ -136,7 +143,7 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
               resolve(result)
             }
             const cancel = () => {
-              finish(failure('cancelled'))
+              finish(failure(copy.exportCancelled))
               if (sent && panel) void sendCancel(panel, id).catch(report)
             }
             pending.set(id, { format, finish })
@@ -147,21 +154,21 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
               const vaultRoot = exportVaultRoot(source, relPath)
               const { files, missing, references: { images, pdfs } } = await readAssets(source, drawing.scene, drawing.attachments, report, vaultRoot)
               if (!pending.has(id)) return
-              if (missing.length) return finish(failure('missing-assets: ' + missing.sort().join(', ')))
+              if (missing.length) return finish(failure(copy.exportMissingAssets + missing.sort().join(', ')))
               if (!await startPanel() || !pending.has(id) || !panel) return
               sent = true
               try {
                 if (!await panel.webview.postMessage({ kind: 'render', id, format, theme,
-                  scene: { ...drawing.scene, files }, references: { images, pdfs } })) close('worker-unavailable')
+                  scene: { ...drawing.scene, files }, references: { images, pdfs } })) close(copy.exportWorkerUnavailable)
               } catch (error) {
                 report(error)
-                close('worker-unavailable')
+                close(copy.exportWorkerUnavailable)
               }
             }
             void render().catch(error => {
               if (!pending.has(id)) return
               report(error)
-              finish(failure('render-failed'))
+              finish(failure(copy.exportRenderFailed))
             })
           })
         },

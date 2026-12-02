@@ -21,7 +21,19 @@ const en = {
   webOriginsTitle: 'Allowed web preview origins',
   webOriginsDescription: 'Enter exact HTTPS origins, for example https://example.org. Reopen the board after adding an origin. Removing an origin closes its previews immediately.',
   emptyPreview: 'Empty drawing.',
+  exportTitle: 'Excalidraw export',
   exportRendering: 'Rendering Excalidraw export…',
+  exportCancelled: 'Export cancelled.',
+  exportWorkerClosed: 'The Excalidraw export renderer was closed.',
+  exportWorkerUnavailable: 'The Excalidraw export renderer is unavailable.',
+  exportInvalidResult: 'Excalidraw returned invalid image data.',
+  exportUnsupportedTarget: 'This target is not a supported drawing file.',
+  exportInvalidDrawing: 'Could not parse the Excalidraw drawing data.',
+  exportEmptyDrawing: 'The drawing is empty.',
+  exportMissingAssets: 'Missing drawing attachments: ',
+  exportPdfRenderFailed: 'Could not render an embedded PDF page in the drawing.',
+  exportReferenceRenderFailed: 'Could not render an embedded image in the drawing.',
+  exportRenderFailed: 'Could not render the Excalidraw drawing.',
 }
 export function strings(locale: string): typeof en {
   return locale.toLowerCase().startsWith('zh') ? {
@@ -47,6 +59,18 @@ export function strings(locale: string): typeof en {
     webOriginsTitle: '允许预览的网页来源',
     webOriginsDescription: '填写完整的 HTTPS 来源，例如 https://example.org。添加后请重开画板；移除后会立即关闭对应的预览。',
     emptyPreview: '画板为空。',
+    exportTitle: 'Excalidraw 导出',
     exportRendering: '正在渲染 Excalidraw 导出图片…',
+    exportCancelled: '导出已取消。',
+    exportWorkerClosed: 'Excalidraw 导出渲染窗口已关闭。',
+    exportWorkerUnavailable: 'Excalidraw 导出渲染器不可用。',
+    exportInvalidResult: 'Excalidraw 返回了无效的图片数据。',
+    exportUnsupportedTarget: '不支持导出这种类型的目标文件。',
+    exportInvalidDrawing: '无法解析此 Excalidraw 图档数据。',
+    exportEmptyDrawing: '画板为空。',
+    exportMissingAssets: '缺少图档引用的附件：',
+    exportPdfRenderFailed: '无法渲染画板中嵌入的 PDF 页面。',
+    exportReferenceRenderFailed: '无法渲染画板中嵌入的图片附件。',
+    exportRenderFailed: '无法渲染此 Excalidraw 图档。',
   } : en
 }

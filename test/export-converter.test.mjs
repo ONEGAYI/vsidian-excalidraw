@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { before, test } from 'node:test'
+import { strings } from '../src/strings.ts'
+
+const zh = strings('zh-cn')
 import { setImmediate as turn } from 'node:timers/promises'
 
 const vscode = 'data:text/javascript,' + encodeURIComponent(`
@@ -182,7 +185,7 @@ test('单个 worker 等待就绪并复用，按请求关联主题、同目录图
   await turn()
   assert.equal(panels.length, 1)
   const [panel] = panels
-  assert.deepEqual(panel.args, ['onegayi.vsidian-excalidraw.exportWorker', 'Excalidraw', { viewColumn: -2, preserveFocus: true }, {
+  assert.deepEqual(panel.args, ['onegayi.vsidian-excalidraw.exportWorker', zh.exportTitle, { viewColumn: -2, preserveFocus: true }, {
     enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [{ path: '/extension/dist/board', fsPath: '/extension/dist/board' }],
   }])
   assert.match(panel.webview.html, /正在渲染 Excalidraw 导出图片/)
@@ -243,12 +246,12 @@ test('导出库内图片缺失、指向库外的链接及越界相对路径均�
   const missing = session.convert(request(nestedDrawing), signal())
   await turn()
   assert.deepEqual(panels, [])
-  assert.deepEqual(await missing, fail('missing-assets: photo.png'))
+  assert.deepEqual(await missing, fail(zh.exportMissingAssets + 'photo.png'))
   mock.files.set('/W/Vault/assets/photo.png', new Uint8Array([1, 2, 3]))
   mock.realPaths.set('/W/Vault/assets/photo.png', '/W/assets/photo.png')
-  assert.deepEqual(await session.convert(request(nestedDrawing), signal()), fail('missing-assets: photo.png'))
+  assert.deepEqual(await session.convert(request(nestedDrawing), signal()), fail(zh.exportMissingAssets + 'photo.png'))
   const escape = { ...nestedDrawing, text: nestedDrawing.text.replace('[[assets/photo.png]]', '[[../../assets/photo.png]]') }
-  assert.deepEqual(await session.convert(request(escape), signal()), fail('missing-assets: photo.png'))
+  assert.deepEqual(await session.convert(request(escape), signal()), fail(zh.exportMissingAssets + 'photo.png'))
   assert.deepEqual(panels, [])
   assert.deepEqual(mock.reads, Array(3).fill('/W/Vault/assets/pages.pdf'))
   assert(!mock.resolved.includes('/W/assets/photo.png'))
@@ -265,7 +268,7 @@ test('relPath 不是安全的图档后缀时仅在图档目录内查附件', { t
     const exported = session.convert(request({ ...nestedDrawing, relPath }), signal())
     await turn()
     assert.deepEqual(panels, [])
-    assert.deepEqual(await exported, fail('missing-assets: photo.png'))
+    assert.deepEqual(await exported, fail(zh.exportMissingAssets + 'photo.png'))
   }
   assert.deepEqual(mock.reads, Array(invalid.length).fill('/W/Vault/diagrams/assets/pages.pdf'))
 })
@@ -274,14 +277,14 @@ test('转换器拒绝宿主联合类型中的代码围栏请求，不启动 work
   const { converter, panels } = await setup(t)
   const session = await converter.createSession(signal())
   const fence = { kind: 'code-fence', language: 'mermaid', info: 'mermaid', source: 'graph LR', notePath: '/vault/note.md' }
-  assert.deepEqual(await session.convert(request(fence), signal()), fail('unsupported-target'))
+  assert.deepEqual(await session.convert(request(fence), signal()), fail(zh.exportUnsupportedTarget))
   assert.deepEqual(panels, [])
 })
 
 test('无效图档、空画板、渲染异常和空响应均可回退，单个失败不影响下一个图档', { timeout: 2000 }, async t => {
   const { converter, panels } = await setup(t)
   const session = await converter.createSession(signal())
-  assert.deepEqual(await session.convert(request(target('Broken.excalidraw', '{broken')), signal()), fail('invalid-drawing'))
+  assert.deepEqual(await session.convert(request(target('Broken.excalidraw', '{broken')), signal()), fail(zh.exportInvalidDrawing))
   assert.deepEqual(panels, [])
   const empty = session.convert(request(target('Empty.excalidraw', '{"elements":[]}')), signal())
   await turn()
@@ -289,16 +292,16 @@ test('无效图档、空画板、渲染异常和空响应均可回退，单个�
   panel.receive({ kind: 'ready' })
   await turn()
   panel.receive({ kind: 'result', id: panel.posted.at(-1).id, ...fail('empty-drawing') })
-  assert.deepEqual(await empty, fail('empty-drawing'))
+  assert.deepEqual(await empty, fail(zh.exportEmptyDrawing))
 
   const failed = session.convert(request(), signal())
   await turn()
   panel.receive({ kind: 'result', id: panel.posted.at(-1).id, ...fail('render-failed') })
-  assert.deepEqual(await failed, fail('render-failed'))
+  assert.deepEqual(await failed, fail(zh.exportRenderFailed))
   const malformed = session.convert(request(), signal())
   await turn()
   panel.receive({ kind: 'result', id: panel.posted.at(-1).id, ok: true, format: 'svg', data: '' })
-  assert.deepEqual(await malformed, fail('invalid-result'))
+  assert.deepEqual(await malformed, fail(zh.exportInvalidResult))
 })
 
 test('单次取消在附件读取和渲染阶段均即时返回，不影响其他请求', { timeout: 2000 }, async t => {
@@ -310,7 +313,7 @@ test('单次取消在附件读取和渲染阶段均即时返回，不影响其�
   const pendingAsset = session.convert(request(attachmentDrawing), assetAbort.signal)
   await turn()
   assetAbort.abort()
-  assert.deepEqual(await pendingAsset, fail('cancelled'))
+  assert.deepEqual(await pendingAsset, fail(zh.exportCancelled))
   photo.resolve(new Uint8Array([1, 2, 3]))
   await turn()
   assert.deepEqual(panels, [])
@@ -324,7 +327,7 @@ test('单次取消在附件读取和渲染阶段均即时返回，不影响其�
   await turn()
   const [svg, png] = panel.posted
   abort.abort()
-  assert.deepEqual(await cancelled, fail('cancelled'))
+  assert.deepEqual(await cancelled, fail(zh.exportCancelled))
   assert.deepEqual(panel.posted.at(-1), { kind: 'cancel', id: svg.id })
   panel.receive({ kind: 'result', id: svg.id, ok: true, format: 'svg', data: '<svg/>' })
   panel.receive({ kind: 'result', id: png.id, ok: true, format: 'png', data: 'iVBORw0KGgo=' })
@@ -348,7 +351,11 @@ test('会话关闭、宿主取消、面板手动关闭或组件停用都会清�
     if (reason === 'cancelled') abort.abort() // before ready
     if (reason === 'worker-closed') panel.dispose()
     if (reason === 'disabled') stop()
-    const expected = fail(reason === 'disabled' ? 'disposed' : reason)
+    const expected = fail(
+      reason === 'worker-closed' ? zh.exportWorkerClosed
+        : reason === 'worker-unavailable' ? zh.exportWorkerUnavailable
+          : zh.exportCancelled,
+    )
     assert.deepEqual(await Promise.all(conversions), [expected, expected])
     assert.deepEqual(await session.convert(request(), signal()), expected)
     session.dispose()
