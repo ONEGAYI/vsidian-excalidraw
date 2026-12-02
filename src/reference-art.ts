@@ -3,14 +3,14 @@ import type { LocalContent } from './references.ts'
 
 let pdfQueue: Promise<void> = Promise.resolve()
 
-async function referenceArtwork(reference: LocalContent, pdfs: Record<string, string>, assetRoot: string, signal?: AbortSignal): Promise<BinaryFileData['dataURL']> {
+async function referenceArtwork(reference: LocalContent, pdfs: Record<string, string>, assetRoot: string, signal: AbortSignal): Promise<BinaryFileData['dataURL']> {
   if (reference.kind === 'pdf') {
     const url = new URL('./pdf-render.js', assetRoot).href
     const page = pdfQueue.then(async () => {
-      signal?.throwIfAborted()
+      signal.throwIfAborted()
       const { renderPdfPage }: typeof import('./pdf-render.ts') = await import(url)
-      signal?.throwIfAborted()
-      return await renderPdfPage(reference, pdfs[reference.file]) as BinaryFileData['dataURL']
+      signal.throwIfAborted()
+      return await renderPdfPage(reference, pdfs[reference.file], signal) as BinaryFileData['dataURL']
     })
     // Continue the queue after either outcome; the original rejection still reaches the caller.
     pdfQueue = page.then(() => {}, () => {})
@@ -45,17 +45,17 @@ async function referenceArtwork(reference: LocalContent, pdfs: Record<string, st
   return canvas.toDataURL('image/png') as BinaryFileData['dataURL']
 }
 
-export async function renderReferenceImages(references: Record<string, LocalContent>, pdfs: Record<string, string>, assetRoot: string, signal?: AbortSignal) {
+export async function renderReferenceImages(references: Record<string, LocalContent>, pdfs: Record<string, string>, assetRoot: string, signal: AbortSignal) {
   const missing: string[] = []
   const files: Record<string, BinaryFileData> = Object.create(null)
   for (const [id, content] of Object.entries(references)) {
-    if (signal?.aborted) break
+    if (signal.aborted) break
     try {
       files[id] = {
         id: id as BinaryFileData['id'], mimeType: 'image/png', dataURL: await referenceArtwork(content, pdfs, assetRoot, signal), created: 0,
       }
     } catch (error) {
-      if (signal?.aborted) break
+      if (signal.aborted) break
       console.error('Could not render local drawing attachment:', error)
       missing.push(id)
     }

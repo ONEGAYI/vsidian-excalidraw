@@ -16,6 +16,7 @@ test('画板只读取最新待发版本，停用不等附件读取完毕，并�
     export class TabInputCustom {}
     export class TabInputText {}
     export class WorkspaceEdit {}
+    export const ViewColumn = { Beside: -2 }
     export const Uri = { joinPath: (base, ...parts) => ({ path: posix.join(base.path, ...parts) }) }
     export const commands = { executeCommand() {}, registerCommand: () => subscription }
     export const env = { language: 'en' }

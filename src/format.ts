@@ -28,7 +28,8 @@ type Section = Span & { records: Map<string, RecordSpan> }
 type DataSections = Partial<Record<'Text Elements' | 'Element Links' | 'Embedded Files', Section>>
 
 const FRONTMATTER = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
-const DRAWING = /^#{1,2} Drawing[ \t]*\r?\n```(json|compressed-json)[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/dmy
+const DRAWING_HEADING = /^#{1,2} Drawing[ \t]*\r?\n/.source
+const DRAWING_FENCE = /```(json|compressed-json)[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/.source
 
 function unfencedHeadings(source: string, start: number) {
   const headings = new Map<number, string>()
@@ -129,11 +130,12 @@ function readSections(source: string, start: number, end: number, elements: Elem
   return sections
 }
 
-export function readDrawing(source: string) {
+function readMarkdownDrawing(source: string, allowBlankLines: boolean) {
   if (!isDrawing(source)) throw new DrawingFormatError('not-drawing')
   const bodyStart = FRONTMATTER.exec(source)![0].length
   const headings = unfencedHeadings(source, bodyStart)
-  const drawing = new RegExp(DRAWING)
+  const gap = allowBlankLines ? /(?:[ \t]*\r?\n)*/.source : ''
+  const drawing = new RegExp(DRAWING_HEADING + gap + DRAWING_FENCE, 'dmy')
   const blocks = []
   for (const [index, heading] of headings) {
     if (heading !== 'Drawing') continue
@@ -179,6 +181,36 @@ export function readDrawing(source: string) {
     payload: { from, to, kind },
     drawingStart: block.index,
     eol: source.includes('\r\n') ? '\r\n' : '\n',
+  }
+}
+
+export function readDrawing(source: string) {
+  return readMarkdownDrawing(source, false)
+}
+
+export function readExportDrawing(source: string, filePath?: string, detectedKind?: string): { scene: Scene; attachments: Map<string, string> } {
+  // Frontmatter Markdown always uses the section parser, even with an Excalidraw hint.
+  if ((!/\.excalidraw$/i.test(filePath ?? '') && detectedKind !== 'excalidraw') || !source.trimStart().startsWith('{')) {
+    const { scene, attachments } = readMarkdownDrawing(source, true)
+    return { scene, attachments }
+  }
+  const stored = JSON.parse(source.replace(/^\uFEFF/, '')) as Partial<Scene>
+  const { type = 'excalidraw', version = 2, elements } = stored
+  if (type !== 'excalidraw' || !Number.isFinite(version) || !Array.isArray(elements)) {
+    throw new DrawingFormatError('invalid-scene')
+  }
+  if (elements.some(element => !element || typeof element.id !== 'string' || typeof element.type !== 'string')) {
+    throw new DrawingFormatError('invalid-element')
+  }
+  return { scene: { ...stored, type, version, elements }, attachments: new Map() }
+}
+
+export function isExportableDrawing(source: string, filePath?: string, detectedKind?: string): boolean {
+  try {
+    readExportDrawing(source, filePath, detectedKind)
+    return true
+  } catch {
+    return false
   }
 }
 

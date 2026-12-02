@@ -32,6 +32,60 @@ test('读取 Obsidian 的普通与压缩图档，以 Markdown 中的文字、元
   assert.equal(format.isDrawing('# Excalidraw Data\n\n## Drawing\n'), false)
 })
 
+test('导出读取带属性的 Markdown 图档，保留文字覆盖、链接与附件映射', async () => {
+  const { isExportableDrawing, readExportDrawing } = await import('../src/format.ts')
+  for (const [kind, path] of [['json', 'Drawing.excalidraw.md'], ['compressed-json', 'Drawing.excalidraw.md'], ['json', 'Drawing.md']]) {
+    const source = fixture(kind)
+    assert.equal(isExportableDrawing(source, path), true)
+    const exported = readExportDrawing(source, path, 'excalidraw')
+    assert.equal(exported.scene.elements[0].text, 'Status [[Roadmap|plan]]')
+    assert.equal(exported.scene.elements[1].link, '[[Roadmap#Milestone]]')
+    assert.deepEqual([...exported.attachments], [['photoid', 'assets/picture.png']])
+  }
+})
+
+test('仅导出允许 Drawing 标题与两种围栏之间有空行', async () => {
+  const { isExportableDrawing, readExportDrawing, isReadableDrawing, readDrawing, writeDrawing } = await import('../src/format.ts')
+  const path = 'Drawing.excalidraw.md'
+  for (const kind of ['json', 'compressed-json']) {
+    for (const blankLines of ['\r\n', ' \t\r\n\r\n']) {
+      const source = fixture(kind).replace('## Drawing\r\n', '## Drawing\r\n' + blankLines)
+      assert.equal(isExportableDrawing(source, path), true, JSON.stringify({ kind, blankLines }))
+      const exported = readExportDrawing(source, path)
+      assert.equal(exported.scene.elements[0].originalText, 'Status [[Roadmap|plan]]')
+      assert.deepEqual([...exported.attachments], [['photoid', 'assets/picture.png']])
+      assert.equal(isReadableDrawing(source), false)
+      assert.throws(() => readDrawing(source), /drawing-section/)
+      assert.throws(() => writeDrawing(source, { elements: [{ id: 'shape001', fields: { x: 45 } }] }), /drawing-section/)
+    }
+  }
+})
+
+test('裸 JSON 仅从导出入口读取，可用扩展名或检测结果识别并补齐场景元数据', async () => {
+  const { isDrawing, isReadableDrawing, readDrawing, writeDrawing, isExportableDrawing, readExportDrawing } = await import('../src/format.ts')
+  const { elements, appState, files } = scene
+  const bare = '\uFEFF' + JSON.stringify({ elements, appState, files })
+  assert.equal(isExportableDrawing(bare, 'Drawing.EXCALIDRAW'), true)
+  assert.deepEqual(readExportDrawing(bare, 'Drawing.excalidraw'), { scene: { type: 'excalidraw', version: 2, elements, appState, files }, attachments: new Map() })
+  assert.equal(isExportableDrawing(bare, 'Drawing.json', 'excalidraw'), true)
+  assert.equal(readExportDrawing(JSON.stringify({ ...scene, version: 1 }), 'Drawing.excalidraw').scene.version, 1)
+  assert.equal(isDrawing(bare), false)
+  assert.equal(isReadableDrawing(bare), false)
+  assert.throws(() => readDrawing(bare), /not-drawing/)
+  assert.throws(() => writeDrawing(bare, { elements: [{ id: 'label001', fields: { text: 'Edit' } }] }), /not-drawing/)
+})
+
+test('导出不认普通 Markdown、损坏格式或含无效元素的 JSON', async () => {
+  const { isExportableDrawing } = await import('../src/format.ts')
+  assert.equal(isExportableDrawing('# Daily notes', 'Daily.md'), false)
+  assert.equal(isExportableDrawing('{"elements":[]}', 'Daily.md'), false)
+  assert.equal(isExportableDrawing('---\ntags: [sketch]\n---\n{"elements":[]}', 'Daily.md', 'excalidraw'), false)
+  assert.equal(isExportableDrawing(fixture('json', { elements: [] }), 'Drawing.excalidraw.md', 'excalidraw'), false)
+  for (const invalid of ['{broken', '{}', '{"elements":[null]}', '{"elements":[{"id":42,"type":"text"}]}', '{"elements":[],"type":"other"}']) {
+    assert.equal(isExportableDrawing(invalid, 'Drawing.excalidraw'), false, invalid)
+  }
+})
+
 test('编辑已解析的文字时，保留实际画面和可编辑的原始笔记链接', async () => {
   const { readDrawing, writeDrawing } = await import('../src/format.ts')
   const { createSceneDiff } = await import('../src/scene.ts')
