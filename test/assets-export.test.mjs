@@ -13,7 +13,13 @@ const vscode = (fs = 'node:fs/promises') => moduleUrl(`
   export class RelativePattern {}
   const file = fsPath => ({ fsPath, path: fsPath.split(sep).join('/') })
   export const Uri = { file, joinPath: (base, ...parts) => file(join(base.fsPath, ...parts)) }
-  export const workspace = { fs: { readFile: uri => readFile(uri.fsPath), stat: uri => stat(uri.fsPath) } }
+  export const workspace = {
+    fs: { readFile: uri => readFile(uri.fsPath), stat: uri => stat(uri.fsPath) },
+    async openTextDocument(uri) {
+      const text = await readFile(uri.fsPath, 'utf8')
+      return { getText: () => text }
+    },
+  }
 `)
 
 // Model a case-sensitive NTFS subtree without changing the runner's volume settings.
@@ -45,9 +51,9 @@ const caseSensitiveFs = moduleUrl(String.raw`
   export const readFile = async path => Uint8Array.of(files.get(path))
 `)
 
-let readAssets, Uri
+let readAssets, Uri, workspace
 before(async () => {
-  ;({ readAssets, Uri } = await loadAssets())
+  ;({ readAssets, Uri, workspace } = await loadAssets())
 })
 
 async function loadAssets(fs) {
@@ -63,8 +69,8 @@ async function loadAssets(fs) {
   })
   try {
     const { readAssets } = await (fs ? import('../src/assets.ts?ntfs') : import('../src/assets.ts'))
-    const { Uri } = await import('vscode')
-    return { readAssets, Uri }
+    const { Uri, workspace } = await import('vscode')
+    return { readAssets, Uri, workspace }
   } finally {
     hooks.deregister()
   }
@@ -78,16 +84,17 @@ async function fixture(t) {
   await mkdir(diagrams, { recursive: true })
   const source = Uri.file(join(diagrams, 'Board.excalidraw.md'))
   const scene = { elements: [{ id: 'image001', type: 'image', fileId: 'bitmap' }], files: {} }
+  const exportOptions = { vaultRoot: Uri.file(vault), includeCards: false }
   const put = async (path, bytes) => {
     const file = join(vault, path)
     await mkdir(dirname(file), { recursive: true })
     await writeFile(file, Buffer.from(bytes))
   }
   const resolve = async (target = 'photo.png') => {
-    const { files, missing, ambiguous } = await readAssets(source, scene, new Map([['bitmap', target]]), assert.fail, Uri.file(vault))
+    const { files, missing, ambiguous } = await readAssets(source, scene, new Map([['bitmap', target]]), assert.fail, exportOptions)
     return { dataURL: files.bitmap?.dataURL, missing, ambiguous }
   }
-  return { root, vault, source, put, resolve }
+  return { root, vault, source, put, resolve, exportOptions }
 }
 
 const found = base64 => ({ dataURL: 'data:image/png;base64,' + base64, missing: [], ambiguous: [] })
@@ -110,23 +117,36 @@ test('真实磁盘：库内短名唯一时可读，同名时须指定路径，�
   assert.deepEqual(await resolve(), found('CQgH'))
 })
 
-test('真实磁盘：PDF 选页与画板卡片的同名候选都计入歧义', async t => {
-  const { source, vault, put } = await fixture(t)
+test('真实磁盘：只报告 PDF 图像的歧义，不读取 Markdown 或 PDF 卡片', async t => {
+  const { source, put, exportOptions } = await fixture(t)
   for (const directory of ['assets', 'other']) {
     await put(directory + '/pages.pdf', [1, 2, 3])
+    await put(directory + '/Notes.md', '# Notes')
     await put(directory + '/handout.pdf', [4, 5, 6])
   }
   const scene = { elements: [
     { type: 'image', fileId: 'page' },
-    { type: 'embeddable', id: 'card', link: '[[handout.pdf#page=3]]' },
+    { type: 'embeddable', id: 'noteCard', link: '[[Notes.md]]' },
+    { type: 'embeddable', id: 'pdfCard', link: '[[handout.pdf#page=3]]' },
   ], files: {} }
-  const { missing, ambiguous, references } = await readAssets(source, scene,
-    new Map([['page', 'pages.pdf#page=2']]), assert.fail, Uri.file(vault))
-  assert.deepEqual(missing, [])
-  assert.deepEqual(ambiguous.sort(), ['handout.pdf', 'pages.pdf'])
-  assert.equal(references.cards.card, null)
-  assert.deepEqual(Object.keys(references.images), [])
-  assert.deepEqual(Object.keys(references.pdfs), [])
+  const readFile = t.mock.method(workspace.fs, 'readFile')
+  const openTextDocument = t.mock.method(workspace, 'openTextDocument')
+  const attachments = new Map([['page', 'pages.pdf#page=2']])
+  async function checkExport() {
+    const { missing, ambiguous, references } = await readAssets(source, scene, attachments, assert.fail, exportOptions)
+    assert.deepEqual(missing, [])
+    assert.deepEqual(ambiguous, ['pages.pdf'])
+    assert.deepEqual(Object.keys(references.cards), [])
+    assert.deepEqual(Object.keys(references.images), [])
+    assert.deepEqual(Object.keys(references.pdfs), [])
+  }
+  await checkExport()
+  // Card targets that resolve via same-directory precedence must also be ignored.
+  await put('diagrams/Notes.md', '# Local note')
+  await put('diagrams/handout.pdf', [7, 8, 9])
+  await checkExport()
+  assert.equal(readFile.mock.callCount(), 0)
+  assert.equal(openTextDocument.mock.callCount(), 0)
 })
 
 test('真实磁盘：库内目录链接去重，跳过指向库外的目录链接', { timeout: 2000 }, async t => {
@@ -159,7 +179,9 @@ test('Windows：规范路径保留目录大小写，不合并不同目录或放�
     ['upper', 'upper.png'], ['lower', 'lower.png'], ['photo', 'photo.png'], ['outside', 'outside.png'], ['hidden', 'hidden.png'],
   ])
   const scene = { elements: [...attachments.keys()].map(fileId => ({ type: 'image', fileId })), files: {} }
-  const { files, missing, ambiguous } = await readAssets(source, scene, attachments, assert.fail, Uri.file(vault))
+  const { files, missing, ambiguous } = await readAssets(source, scene, attachments, assert.fail, {
+    vaultRoot: Uri.file(vault), includeCards: false,
+  })
   assert.deepEqual({ images: Object.keys(files).sort(), missing: missing.sort(), ambiguous }, {
     images: ['lower', 'upper'], missing: ['hidden.png', 'outside.png'], ambiguous: ['photo.png'],
   })

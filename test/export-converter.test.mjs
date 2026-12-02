@@ -315,13 +315,16 @@ test('唯一嵌套短名 PNG 和 PDF 页送入 worker，并共享一次导出库
   assert.deepEqual(mock.scanned.sort(), ['/W/Vault', '/W/Vault/aliases', '/W/Vault/assets', '/W/Vault/media'])
 })
 
-test('同名短名有歧义时不启动 worker，显式相对路径仍可转换', { timeout: 2000 }, async t => {
+test('同名 PNG 返回英文歧义提示且不启动 worker，显式相对路径仍可转换', { timeout: 2000 }, async t => {
+  const language = env.language
+  env.language = 'en'
+  t.after(() => { env.language = language })
   const { converter, panels } = await setup(t)
   mock.files.set('/W/Vault/media/photo.png', new Uint8Array([1, 2, 3]))
   mock.files.set('/W/Vault/other/photo.png', new Uint8Array([7, 8, 9]))
   mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([4, 5, 6]))
   const session = converter.createSession(signal())
-  assert.deepEqual(await session.convert(request(shortDrawing), signal()), fail(zh.exportAmbiguousAssets + 'photo.png'))
+  assert.deepEqual(await session.convert(request(shortDrawing), signal()), fail(strings('en').exportAmbiguousAssets + 'photo.png'))
   assert.deepEqual(panels, [])
   assert.deepEqual(mock.reads, ['/W/Vault/assets/pages.pdf'])
 
@@ -332,35 +335,54 @@ test('同名短名有歧义时不启动 worker，显式相对路径仍可转换'
   assert.equal(mock.scanned.length, scans)
 })
 
-test('Markdown 卡片存在多个同名候选时返回英文提示，不读取文件或启动 worker', { timeout: 2000 }, async t => {
-  const language = env.language
-  env.language = 'en'
-  t.after(() => { env.language = language })
+test('同名 Markdown 卡片不参与静态导出，SVG 仍包含同目录 PNG', { timeout: 2000 }, async t => {
   const { converter, panels } = await setup(t)
   mock.files.set('/vault/first/Notes.md', new TextEncoder().encode('# First note'))
   mock.files.set('/vault/second/Notes.md', new TextEncoder().encode('# Second note'))
+  const photo = '/vault/diagrams/photo.png'
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQqwwHAAGPAOds3mKBAAAAAElFTkSuQmCC'
+  mock.files.set(photo, Buffer.from(png, 'base64'))
   const drawing = target('Card.excalidraw.md', [
-    '---', 'excalidraw-plugin: parsed', '---', '## Drawing', '```json',
+    '---', 'excalidraw-plugin: parsed', '---', '## Embedded Files', 'bitmap: [[photo.png]]', '## Drawing', '```json',
     JSON.stringify({ type: 'excalidraw', version: 2, elements: [
-      { id: 'card0001', type: 'embeddable', link: '[[Notes.md]]' },
+      { id: 'shape001', type: 'rectangle', x: 0, y: 0, width: 40, height: 40 },
+      { id: 'image001', type: 'image', fileId: 'bitmap', x: 50, y: 0, width: 20, height: 20, status: 'saved', scale: [1, 1] },
+      { id: 'card0001', type: 'embeddable', link: '[[Notes.md]]', x: 80, y: 0, width: 60, height: 40 },
     ] }), '```',
   ].join('\n'))
   const session = converter.createSession(signal())
-  assert.deepEqual(await session.convert(request(drawing), signal()),
-    fail(strings('en').exportAmbiguousAssets + 'Notes.md'))
-  assert.deepEqual(mock.reads, [])
-  assert.deepEqual(panels, [])
+  const exported = session.convert(request(drawing), signal())
+  await turn()
+  const [panel] = panels
+  if (!panel) assert.fail((await exported).reason)
+  panel.receive({ kind: 'ready' })
+  await turn()
+  const [render] = panel.posted
+  assert.equal(render?.kind, 'render')
+  const { dataURL } = render.scene.files.bitmap
+  assert.equal(dataURL, 'data:image/png;base64,' + png)
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><image width="20" height="20" href="' + dataURL + '"/></svg>'
+  panel.receive({ kind: 'result', id: render.id, ok: true, format: 'svg', data: svg })
+  assert.deepEqual(await exported, { ok: true, format: 'svg', bytes: new TextEncoder().encode(svg) })
+  assert.deepEqual(mock.reads, [photo])
+  assert(!mock.resolved.some(path => path.endsWith('/Notes.md')))
+  assert.deepEqual(mock.scanned, [])
 })
 
-test('缺失图片与同名 PDF 同时存在时分别提示，不启动 worker', { timeout: 2000 }, async t => {
+test('同名 PDF 图像阻断导出，若另外缺图则一并提示', { timeout: 2000 }, async t => {
   const { converter, panels } = await setup(t)
   mock.files.set('/W/Vault/assets/pages.pdf', new Uint8Array([1, 2, 3]))
   mock.files.set('/W/Vault/other/pages.pdf', new Uint8Array([4, 5, 6]))
   const session = converter.createSession(signal())
   assert.deepEqual(await session.convert(request(shortDrawing), signal()),
     fail(zh.exportMissingAssets + 'photo.png; ' + zh.exportAmbiguousAssets + 'pages.pdf'))
-  assert.deepEqual(panels, [])
   assert.deepEqual(mock.reads, [])
+
+  const photo = '/W/Vault/diagrams/photo.png'
+  mock.files.set(photo, new Uint8Array([7, 8, 9]))
+  assert.deepEqual(await session.convert(request(shortDrawing), signal()), fail(zh.exportAmbiguousAssets + 'pages.pdf'))
+  assert.deepEqual(mock.reads, [photo])
+  assert.deepEqual(panels, [])
 })
 
 test('短名扫描遇到 ELOOP 时展示读取原因，不以残缺扫描结果启动 worker', { timeout: 2000 }, async t => {

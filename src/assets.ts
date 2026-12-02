@@ -141,7 +141,8 @@ function exportResourceResolver(source: Uri, vaultRoot: Uri) {
   }
 }
 
-export async function readAssets(uri: Uri, scene: Scene, attachments: Map<string, string>, report: (error: unknown) => void, vaultRoot?: Uri) {
+export async function readAssets(uri: Uri, scene: Scene, attachments: Map<string, string>, report: (error: unknown) => void,
+  { vaultRoot, includeCards = true }: { vaultRoot?: Uri; includeCards?: boolean } = {}) {
   const resolveExport = vaultRoot && exportResourceResolver(uri, vaultRoot)
   const files = { ...scene.files }
   const missing: string[] = []
@@ -212,11 +213,11 @@ export async function readAssets(uri: Uri, scene: Scene, attachments: Map<string
     cached.set(key, result)
     return result
   }
-  const cards = scene.elements.flatMap(element => {
+  const cards = includeCards ? scene.elements.flatMap(element => {
     if (element.isDeleted || element.type !== 'embeddable' || !element.link) return []
     const target = localReference(element.link, true)
     return target ? [load(target).then(content => { references.cards[element.id] = content === 'ambiguous' ? null : content })] : []
-  })
+  }) : []
   const imageIds = [...new Set(scene.elements.flatMap(e => !e.isDeleted && e.type === 'image' && e.fileId ? [e.fileId] : []))]
   await Promise.all([...cards, ...imageIds.map(async id => {
     if (Object.hasOwn(files, id)) return

@@ -151,8 +151,9 @@ export function createDrawingExportConverter(extensionUri: Uri, locale: string, 
 
             async function render() {
               const source = Uri.file(fsPath)
-              const vaultRoot = exportVaultRoot(source, relPath)
-              const assets = await readAssets(source, drawing.scene, drawing.attachments, report, vaultRoot).catch(error => {
+              const assets = await readAssets(source, drawing.scene, drawing.attachments, report, {
+                vaultRoot: exportVaultRoot(source, relPath), includeCards: false,
+              }).catch(error => {
                 if (!pending.has(id)) return
                 report(error)
                 const detail = error instanceof Error ? error.message : String(error)
