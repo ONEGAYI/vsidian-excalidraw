@@ -2,6 +2,7 @@
   "name": "vsidian-excalidraw",
   "publisher": "ONEGAYI",
   "displayName": "%extension.displayName%",
+  "icon": "media/icon-256.png",
   "description": "%extension.description%",
   "version": "0.2.0",
   "license": "MIT",
