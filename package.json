@@ -4,7 +4,7 @@
   "displayName": "%extension.displayName%",
   "icon": "media/icon-256.png",
   "description": "%extension.description%",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/ONEGAYI/vsidian-excalidraw.git" },
   "private": true,
